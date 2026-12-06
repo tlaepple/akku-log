@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Akku-Log</title>
+<style>
+body{font:16px -apple-system,Helvetica,sans-serif;margin:0;padding:12px;background:#fff;color:#111}
+h1{font-size:18px;margin:0 0 8px}
+button{font-size:17px;padding:10px 14px;margin:4px 4px 4px 0;border:1px solid #888;border-radius:6px;background:#f2f2f2}
+button.on{background:#c8e6c9}
+#gross{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0}
+#gross div{border:1px solid #ccc;border-radius:6px;padding:6px}
+#gross b{display:block;font-size:26px}
+#zellen{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;font-size:14px}
+#zellen span{border:1px solid #ddd;padding:3px;text-align:center}
+small{color:#555}
+#meld{color:#b00;font-weight:bold}
+</style>
+</head>
+<body>
+<h1>Akku-Log JBD</h1>
+<button id="bVerb">Verbinden</button>
+<button id="bLog">Log starten</button>
+<button id="bExp">CSV teilen</button>
+<button id="bDel">Log löschen</button>
+<label><input type="checkbox" id="gps" checked> GPS</label>
+<select id="intv"><option value="1">1 s</option><option value="2" selected>2 s</option><option value="5">5 s</option><option value="10">10 s</option></select>
+<div id="meld"></div>
+<div id="gross">
+ <div>Spannung<b id="vU">–</b></div><div>Strom<b id="vI">–</b></div>
+ <div>Leistung<b id="vP">–</b></div><div>SOC<b id="vS">–</b></div>
+ <div>ΔU Zellen<b id="vD">–</b></div><div>Temp MOS / T1 / T2<b id="vT" style="font-size:18px">–</b></div>
+ <div>Tempo<b id="vV">–</b></div><div>Strecke / Energie<b id="vE" style="font-size:18px">–</b></div>
+</div>
+<div id="zellen"></div>
+<p><small id="info">Nicht verbunden. Bildschirm eingeschaltet lassen (Auto-Sperre aus).</small></p>
+<script>
+const SVC = 0xff00, RX = 0xff01, TX = 0xff02;
+const SCHUTZ = ['Zell-OV','Zell-UV','Pack-OV','Pack-UV','Lade-Übertemp','Lade-Untertemp','Entl-Übertemp','Entl-Untertemp','Lade-Überstrom','Entl-Überstrom','Kurzschluss','IC-Fehler','MOS-Sperre'];
+const $ = id => document.getElementById(id);
+let dev, rx, tx, buf = [], warte = null, logAn = false, timer = null, wake = null;
+let basis = null, zellen = [], gps = {v: null, lat: null, lon: null, acc: null}, letzt = null;
+let km = 0, wh = 0, tLetzt = null;
+const KEY = 'akkulog_rows';
+let rows = JSON.parse(localStorage.getItem(KEY) || '[]');
+const KOPF = 'zeit,U_V,I_A,P_W,soc_pct,rest_Ah,lade_mos,entl_mos,schutz,balancing,z1_V,z2_V,z3_V,z4_V,z5_V,z6_V,z7_V,z8_V,z9_V,z10_V,dU_mV,T_mos,T1,T2,v_kmh,lat,lon,gps_acc_m';
+
+function rahmen(cmd) { const c = (0x10000 - cmd) & 0xffff; return new Uint8Array([0xdd, 0xa5, cmd, 0, c >> 8, c & 255, 0x77]); }
+function onRx(e) {
+  const d = new Uint8Array(e.target.value.buffer);
+  buf.push(...d);
+  if (buf.length >= 4 && buf.length >= buf[3] + 7 && buf[buf.length - 1] === 0x77 && warte) { const b = buf; buf = []; warte(b); }
+}
+function anfrage(cmd) {
+  return new Promise((ok, err) => {
+    buf = []; const t = setTimeout(() => { warte = null; err(new Error('Zeitüberschreitung')); }, 2500);
+    warte = b => { clearTimeout(t); warte = null; b[2] === 0 ? ok(b.slice(4, 4 + b[3])) : err(new Error('Fehler ' + b[2])); };
+    tx.writeValueWithoutResponse(rahmen(cmd)).catch(err);
+  });
+}
+const u16 = (d, i) => (d[i] << 8) | d[i + 1];
+const s16 = (d, i) => { const v = u16(d, i); return v > 32767 ? v - 65536 : v; };
+async function lies() {
+  let d = await anfrage(3);
+  const n = d[22], temps = [];
+  for (let k = 0; k < n; k++) temps.push(((u16(d, 23 + 2 * k) - 2731) / 10));
+  basis = {U: u16(d, 0) / 100, I: s16(d, 2) / 100, rest: u16(d, 4) / 100, soc: d[19], lm: d[20] & 1, em: (d[20] >> 1) & 1,
+           schutz: u16(d, 16), bal: (u16(d, 14) << 16 | u16(d, 12)) >>> 0, temps};
+  d = await anfrage(4);
+  zellen = []; for (let k = 0; k < d.length; k += 2) zellen.push(u16(d, k) / 1000);
+}
+function zeige() {
+  const b = basis, P = b.U * b.I, dU = zellen.length ? Math.round(1000 * (Math.max(...zellen) - Math.min(...zellen))) : 0;
+  $('vU').textContent = b.U.toFixed(2) + ' V'; $('vI').textContent = (b.I >= 0 ? '+' : '') + b.I.toFixed(2) + ' A';
+  $('vP').textContent = Math.round(P) + ' W'; $('vS').textContent = b.soc + ' %';
+  $('vD').textContent = dU + ' mV'; $('vT').textContent = b.temps.map(t => t.toFixed(1)).join(' / ') + ' °C';
+  $('vV').textContent = gps.v == null ? '–' : gps.v.toFixed(1) + ' km/h';
+  $('vE').textContent = km.toFixed(2) + ' km / ' + wh.toFixed(1) + ' Wh' + (km > 0.2 ? ' (' + (wh / km).toFixed(1) + ' Wh/km)' : '');
+  $('zellen').innerHTML = zellen.map((v, k) => `<span style="${b.bal >> k & 1 ? 'background:#fff3c4' : ''}">${k + 1}: ${v.toFixed(3)}</span>`).join('');
+  const s = SCHUTZ.filter((t, k) => b.schutz >> k & 1);
+  $('meld').textContent = (s.length ? 'Schutz: ' + s.join(', ') + '  ' : '') + (!b.lm || !b.em ? 'MOS: Laden ' + (b.lm ? 'an' : 'AUS') + ', Entladen ' + (b.em ? 'an' : 'AUS') : '');
+  $('info').textContent = (logAn ? 'Loggt · ' : 'Verbunden · ') + rows.length + ' Zeilen gespeichert';
+  return dU;
+}
+async function takt() {
+  try { await lies(); } catch (e) { $('info').textContent = 'Lesefehler: ' + e.message; return; }
+  const jetzt = Date.now(), dU = zeige();
+  if (tLetzt && logAn) {
+    const dt = (jetzt - tLetzt) / 3600e3;
+    wh += Math.max(0, -basis.U * basis.I) * dt;  // Entladestrom ist negativ
+    if (gps.v != null) km += gps.v * dt;
+  }
+  tLetzt = jetzt;
+  if (logAn) {
+    const b = basis, t = b.temps.concat(['', '', '']).slice(0, 3);
+    const z = zellen.concat(Array(10).fill('')).slice(0, 10);
+    rows.push([new Date(jetzt).toISOString(), b.U, b.I, (b.U * b.I).toFixed(1), b.soc, b.rest, b.lm, b.em, b.schutz, b.bal, ...z, dU, ...t,
+               gps.v == null ? '' : gps.v.toFixed(1), gps.lat ?? '', gps.lon ?? '', gps.acc ?? ''].join(','));
+    if (rows.length % 10 === 0) speichern();
+  }
+}
+function speichern() { try { localStorage.setItem(KEY, JSON.stringify(rows)); } catch (e) { $('meld').textContent = 'Speicher voll – CSV teilen und Log löschen'; } }
+function starteTakt() { clearInterval(timer); timer = setInterval(takt, 1000 * +$('intv').value); takt(); }
+
+async function verbinden() {
+  try {
+    dev = await navigator.bluetooth.requestDevice({filters: [{namePrefix: 'SP17'}, {services: [SVC]}], optionalServices: [SVC]});
+    dev.addEventListener('gattserverdisconnected', wiederverbinden);
+    await gatt();
+  } catch (e) { $('info').textContent = 'Verbindung: ' + e.message; }
+}
+async function gatt() {
+  const srv = await (await dev.gatt.connect()).getPrimaryService(SVC);
+  rx = await srv.getCharacteristic(RX); tx = await srv.getCharacteristic(TX);
+  await rx.startNotifications(); rx.addEventListener('characteristicvaluechanged', onRx);
+  $('bVerb').classList.add('on'); $('bVerb').textContent = 'Verbunden';
+  starteTakt();
+}
+async function wiederverbinden() {
+  clearInterval(timer); $('bVerb').classList.remove('on'); $('bVerb').textContent = 'Getrennt – verbinde neu …';
+  for (let k = 0; k < 30; k++) { try { await gatt(); return; } catch (e) { await new Promise(r => setTimeout(r, 2000)); } }
+  $('bVerb').textContent = 'Verbinden';
+}
+function gpsStart() {
+  if (!$('gps').checked || !navigator.geolocation) return;
+  navigator.geolocation.watchPosition(p => {
+    gps.lat = p.coords.latitude.toFixed(6); gps.lon = p.coords.longitude.toFixed(6); gps.acc = Math.round(p.coords.accuracy);
+    gps.v = p.coords.speed != null && p.coords.speed >= 0 ? p.coords.speed * 3.6 : null;
+  }, () => {}, {enableHighAccuracy: true, maximumAge: 1000});
+}
+async function wachHalten() { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
+$('bVerb').onclick = verbinden;
+$('bLog').onclick = () => {
+  logAn = !logAn; $('bLog').classList.toggle('on', logAn); $('bLog').textContent = logAn ? 'Log stoppen' : 'Log starten';
+  if (logAn) { km = 0; wh = 0; tLetzt = null; gpsStart(); wachHalten(); } else speichern();
+};
+$('intv').onchange = () => { if (tx) starteTakt(); };
+$('bExp').onclick = async () => {
+  speichern();
+  const name = 'akku_' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.csv';
+  const f = new File([KOPF + '\n' + rows.join('\n') + '\n'], name, {type: 'text/csv'});
+  if (navigator.canShare && navigator.canShare({files: [f]})) { try { await navigator.share({files: [f]}); return; } catch (e) {} }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = name; a.click();
+};
+$('bDel').onclick = () => { if (confirm(rows.length + ' Zeilen löschen? Vorher teilen.')) { rows = []; speichern(); $('info').textContent = 'Log gelöscht'; } };
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && logAn) wachHalten(); });
+if (!navigator.bluetooth) $('info').textContent = 'Dieser Browser kann kein Web Bluetooth. Auf dem iPhone in der App „Bluefy“ öffnen.';
+else $('info').textContent = rows.length + ' Zeilen gespeichert. Bildschirm eingeschaltet lassen.';
+</script>
+</body>
+</html>
