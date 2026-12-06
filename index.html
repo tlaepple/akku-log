@@ -19,8 +19,9 @@ small{color:#555}
 </style>
 </head>
 <body>
-<h1>Akku-Log JBD <small>v2</small></h1>
+<h1>Akku-Log JBD <small>v3</small></h1>
 <button id="bVerb">Verbinden</button>
+<button id="bAlle">Alle Geräte</button>
 <button id="bLog">Log starten</button>
 <button id="bExp">CSV teilen</button>
 <button id="bDel">Log löschen</button>
@@ -36,7 +37,8 @@ small{color:#555}
 <div id="zellen"></div>
 <p><small id="info">Nicht verbunden. Bildschirm eingeschaltet lassen (Auto-Sperre aus).</small></p>
 <script>
-const SVC = 0xff00, RX = 0xff01, TX = 0xff02;
+const U = h => '0000' + h + '-0000-1000-8000-00805f9b34fb';
+const SVC = U('ff00'), RX = U('ff01'), TX = U('ff02');
 const SCHUTZ = ['Zell-OV','Zell-UV','Pack-OV','Pack-UV','Lade-Übertemp','Lade-Untertemp','Entl-Übertemp','Entl-Untertemp','Lade-Überstrom','Entl-Überstrom','Kurzschluss','IC-Fehler','MOS-Sperre'];
 const $ = id => document.getElementById(id);
 let dev, rx, tx, buf = [], warte = null, logAn = false, timer = null, wake = null;
@@ -84,7 +86,7 @@ function zeige() {
   return dU;
 }
 async function takt() {
-  try { await lies(); } catch (e) { $('info').textContent = 'Lesefehler: ' + e.message; return; }
+  try { await lies(); } catch (e) { $('info').textContent = 'Lesefehler: ' + fehl(e); return; }
   const jetzt = Date.now(), dU = zeige();
   if (tLetzt && logAn) {
     const dt = (jetzt - tLetzt) / 3600e3;
@@ -103,20 +105,17 @@ async function takt() {
 function speichern() { try { localStorage.setItem(KEY, JSON.stringify(rows)); } catch (e) { $('meld').textContent = 'Speicher voll – CSV teilen und Log löschen'; } }
 function starteTakt() { clearInterval(timer); timer = setInterval(takt, 1000 * +$('intv').value); takt(); }
 
-async function verbinden() {
+function fehl(e) { return e && (e.name || e.message) ? (e.name + ': ' + e.message) : (typeof e === 'object' ? JSON.stringify(e) : String(e)); }
+async function verbinden(alle) {
   $('meld').textContent = 'Suche …';
   if (!navigator.bluetooth) { $('meld').textContent = 'Kein Web Bluetooth in diesem Browser (Bluefy nehmen).'; return; }
   try {
-    try { dev = await navigator.bluetooth.requestDevice({filters: [{namePrefix: 'SP17'}], optionalServices: [SVC]}); }
-    catch (e1) {
-      if (e1.name === 'NotFoundError' && /cancel/i.test(e1.message)) throw e1;
-      $('meld').textContent = 'Filter fehlgeschlagen (' + e1.name + ': ' + e1.message + '), zeige alle Geräte …';
-      dev = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: [SVC]});
-    }
+    const opt = alle === true ? {acceptAllDevices: true, optionalServices: [SVC]} : {filters: [{namePrefix: 'SP17'}], optionalServices: [SVC]};
+    dev = await navigator.bluetooth.requestDevice(opt);
     $('meld').textContent = 'Verbinde mit ' + dev.name + ' …';
     dev.addEventListener('gattserverdisconnected', wiederverbinden);
     await gatt();
-  } catch (e) { $('meld').textContent = 'Verbindung: ' + e.name + ': ' + e.message; }
+  } catch (e) { $('meld').textContent = 'Verbindung: ' + fehl(e); }
 }
 async function gatt() {
   const srv = await (await dev.gatt.connect()).getPrimaryService(SVC);
@@ -139,7 +138,8 @@ function gpsStart() {
   }, () => {}, {enableHighAccuracy: true, maximumAge: 1000});
 }
 async function wachHalten() { try { wake = await navigator.wakeLock.request('screen'); } catch (e) {} }
-$('bVerb').onclick = verbinden;
+$('bVerb').onclick = () => verbinden(false);
+$('bAlle').onclick = () => verbinden(true);
 $('bLog').onclick = () => {
   logAn = !logAn; $('bLog').classList.toggle('on', logAn); $('bLog').textContent = logAn ? 'Log stoppen' : 'Log starten';
   if (logAn) { km = 0; wh = 0; tLetzt = null; gpsStart(); wachHalten(); } else speichern();
