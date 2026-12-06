@@ -19,7 +19,7 @@ small{color:#555}
 </style>
 </head>
 <body>
-<h1>Akku-Log JBD</h1>
+<h1>Akku-Log JBD <small>v2</small></h1>
 <button id="bVerb">Verbinden</button>
 <button id="bLog">Log starten</button>
 <button id="bExp">CSV teilen</button>
@@ -104,17 +104,26 @@ function speichern() { try { localStorage.setItem(KEY, JSON.stringify(rows)); } 
 function starteTakt() { clearInterval(timer); timer = setInterval(takt, 1000 * +$('intv').value); takt(); }
 
 async function verbinden() {
+  $('meld').textContent = 'Suche …';
+  if (!navigator.bluetooth) { $('meld').textContent = 'Kein Web Bluetooth in diesem Browser (Bluefy nehmen).'; return; }
   try {
-    dev = await navigator.bluetooth.requestDevice({filters: [{namePrefix: 'SP17'}, {services: [SVC]}], optionalServices: [SVC]});
+    try { dev = await navigator.bluetooth.requestDevice({filters: [{namePrefix: 'SP17'}], optionalServices: [SVC]}); }
+    catch (e1) {
+      if (e1.name === 'NotFoundError' && /cancel/i.test(e1.message)) throw e1;
+      $('meld').textContent = 'Filter fehlgeschlagen (' + e1.name + ': ' + e1.message + '), zeige alle Geräte …';
+      dev = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: [SVC]});
+    }
+    $('meld').textContent = 'Verbinde mit ' + dev.name + ' …';
     dev.addEventListener('gattserverdisconnected', wiederverbinden);
     await gatt();
-  } catch (e) { $('info').textContent = 'Verbindung: ' + e.message; }
+  } catch (e) { $('meld').textContent = 'Verbindung: ' + e.name + ': ' + e.message; }
 }
 async function gatt() {
   const srv = await (await dev.gatt.connect()).getPrimaryService(SVC);
   rx = await srv.getCharacteristic(RX); tx = await srv.getCharacteristic(TX);
   await rx.startNotifications(); rx.addEventListener('characteristicvaluechanged', onRx);
   $('bVerb').classList.add('on'); $('bVerb').textContent = 'Verbunden';
+  $('meld').textContent = '';
   starteTakt();
 }
 async function wiederverbinden() {
