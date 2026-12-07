@@ -19,7 +19,7 @@ small{color:#555}
 </style>
 </head>
 <body>
-<h1>Akku-Log JBD <small>v3</small></h1>
+<h1>Akku-Log JBD <small>v4</small></h1>
 <button id="bVerb">Verbinden</button>
 <button id="bAlle">Alle Geräte</button>
 <button id="bLog">Log starten</button>
@@ -39,7 +39,7 @@ small{color:#555}
 <script>
 const U = h => '0000' + h + '-0000-1000-8000-00805f9b34fb';
 const SVC = U('ff00'), RX = U('ff01'), TX = U('ff02');
-const SCHUTZ = ['Zell-OV','Zell-UV','Pack-OV','Pack-UV','Lade-Übertemp','Lade-Untertemp','Entl-Übertemp','Entl-Untertemp','Lade-Überstrom','Entl-Überstrom','Kurzschluss','IC-Fehler','MOS-Sperre'];
+const SCHUTZ = ['Zell-OV','Zell-UV','Überspannung (Ladeende)','Pack-UV','Lade-Übertemp','Lade-Untertemp','Entl-Übertemp','Entl-Untertemp','Lade-Überstrom','Entl-Überstrom','Kurzschluss','IC-Fehler','MOS-Sperre'];
 const $ = id => document.getElementById(id);
 let dev, rx, tx, buf = [], warte = null, logAn = false, timer = null, wake = null;
 let basis = null, zellen = [], gps = {v: null, lat: null, lon: null, acc: null}, letzt = null;
